@@ -141,6 +141,70 @@ async def set_db_cache(
     await cache.set_with_prefix(prefix, key, value, ttl)
 
 
+async def _collect_multi_source_extra_candidates(
+    sorted_results: list[Any],
+    best_match: Any,
+    *,
+    is_movie: bool,
+    season: int,
+    episode_number: Optional[int],
+    primary_source_episode_number: Optional[int],
+    episode_group_context: Optional[dict[str, Any]],
+    scraper_manager: Any,
+) -> list[dict[str, Any]]:
+    """收集匹配后备可一并导入的其他源候选，供下载成功后补充导入同一作品。
+
+    只记录源身份与集号偏移；候选源是否真正包含目标分集由补充下载任务再校验，
+    避免在播放器 /match 请求期间为所有候选源串行拉取分集列表导致超时。
+    """
+    config_service = get_config_service()
+    if str(await config_service.get("multiSourceFallbackImportEnabled", "true")).lower() != "true":
+        return []
+    try:
+        raw_max = int(await config_service.get("multiSourceFallbackImportMaxSources", "10"))
+    except (TypeError, ValueError):
+        raw_max = 10
+    max_sources = max(0, min(raw_max, 50))
+    if max_sources <= 0:
+        return []
+
+    seen_providers = {best_match.provider}
+    extras: list[dict[str, Any]] = []
+    base_source_episode = primary_source_episode_number
+    for candidate in sorted_results:
+        if candidate is best_match or candidate.provider in seen_providers:
+            continue
+        if not online_type_matches(candidate.type, is_movie):
+            continue
+        if scraper_manager.get_scraper(candidate.provider) is None:
+            continue
+
+        candidate_source_episode = base_source_episode
+        if not is_movie and episode_number is not None and candidate.season not in (None, season):
+            candidate_source_episode = mapped_source_episode(
+                candidate.season, season, episode_number, episode_group_context,
+            )
+            if candidate_source_episode is None:
+                continue
+        episode_offset = 0
+        if not is_movie and base_source_episode is not None and candidate_source_episode is not None:
+            episode_offset = int(candidate_source_episode) - int(base_source_episode)
+
+        extras.append({
+            "provider": candidate.provider,
+            "mediaId": candidate.mediaId,
+            "title": candidate.title,
+            "type": candidate.type,
+            "season": candidate.season,
+            "year": candidate.year,
+            "episode_offset": episode_offset,
+        })
+        seen_providers.add(candidate.provider)
+        if len(extras) >= max_sources:
+            break
+    return extras
+
+
 async def get_match_for_item(
     item: DandanBatchMatchRequestItem,
     token: str
@@ -383,12 +447,15 @@ async def get_match_for_item(
 
                 # 存储本集的 episodeId 映射（供 comment 接口使用）
                 episode_mapping_key = f"fallback_episode_{real_episode_id}"
+                cached_source_episode_offset = int(season_cache.get("source_episode_offset", 0) or 0)
                 episode_mapping_data = {
                     "virtual_anime_id": virtual_anime_id,
                     "real_anime_id": cached_real_anime_id,
                     "provider": cached_provider,
                     "mediaId": cached_mediaId,
                     "episode_number": episode_number,
+                    "source_episode_number": episode_number + cached_source_episode_offset,
+                    "extra_sources": season_cache.get("extra_sources", []),
                     "final_title": cached_title,
                     "original_title": season_cache.get("original_title", cached_title),
                     "final_season": cached_season,
@@ -1037,6 +1104,23 @@ async def get_match_for_item(
                     except Exception as e:
                         logger.warning(f"  - 获取剧集标题失败: {e}")
 
+                # 收集其他匹配源候选，按配置在主源下载成功后自动补充导入同一作品。
+                multi_source_extras = await _collect_multi_source_extra_candidates(
+                    sorted_results,
+                    best_match,
+                    is_movie=is_movie,
+                    season=season,
+                    episode_number=episode_number,
+                    primary_source_episode_number=source_episode_number,
+                    episode_group_context=episode_group_context,
+                    scraper_manager=scraper_manager,
+                )
+                if multi_source_extras:
+                    logger.info(
+                        "多源补充候选: %s",
+                        ", ".join(f"{item['provider']}:{item['mediaId']}" for item in multi_source_extras),
+                    )
+
                 # 步骤4：应用入库后处理规则
                 # 关键：传入源站原始集号(source_episode_number)，让 partial_offset 正向偏移为存储集号
                 logger.info(f"步骤4：应用入库后处理规则")
@@ -1104,6 +1188,7 @@ async def get_match_for_item(
                     "media_type": best_match.type,
                     "imageUrl": best_match.imageUrl,
                     "year": best_match.year,
+                    "extra_sources": multi_source_extras,
                     "timestamp": time.time()
                 }
                 await set_db_cache(session_inner, FALLBACK_SEARCH_CACHE_PREFIX, mapping_key, mapping_data, FALLBACK_SEARCH_CACHE_TTL)
@@ -1124,6 +1209,7 @@ async def get_match_for_item(
                     "media_type": best_match.type,
                     "imageUrl": best_match.imageUrl,
                     "year": best_match.year,
+                    "extra_sources": multi_source_extras,
                     "timestamp": time.time()
                 }
                 await set_db_cache(session_inner, FALLBACK_SEARCH_CACHE_PREFIX, episode_mapping_key, episode_mapping_data, FALLBACK_SEARCH_CACHE_TTL)
@@ -1171,6 +1257,11 @@ async def get_match_for_item(
                         "media_type": best_match.type,
                         "imageUrl": best_match.imageUrl,
                         "year": best_match.year,
+                        "source_episode_offset": (
+                            int(source_episode_number) - int(episode_number)
+                            if source_episode_number is not None and episode_number is not None else 0
+                        ),
+                        "extra_sources": multi_source_extras,
                         "timestamp": time.time()
                     }
                     await set_db_cache(session_inner, FALLBACK_SEARCH_CACHE_PREFIX, season_cache_key, season_cache_data, 3600)

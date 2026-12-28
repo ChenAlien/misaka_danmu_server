@@ -122,6 +122,8 @@ def get_default_configs(settings=None, ai_prompts=None):
         'bilibiliCookie': ('', '用于访问B站API的Cookie，特别是buvid3。'),
         'gamerCookie': ('', '用于访问巴哈姆特动画疯的Cookie。'),
         'matchFallbackEnabled': ('false', '是否为匹配接口启用后备机制（自动搜索导入）。'),
+        'multiSourceFallbackImportEnabled': ('true', '播放器匹配后备下载成功后，是否自动把其他匹配源的同集弹幕也导入同一作品（供合并输出使用）。'),
+        'multiSourceFallbackImportMaxSources': ('10', '多源补充导入最多额外导入的源数量（不含主源，范围 0-50）。'),
         'matchFallbackBlacklist': ('', '匹配后备黑名单，使用正则表达式过滤文件名，匹配的文件不会触发后备机制。'),
         'matchFallbackTimeout': ('60', '后备匹配接口(/match)等待结果的最大秒数。-1 表示无限等待直到匹配完成；超时后返回未匹配，匹配任务继续在后台运行。'),
         'searchFallbackEnabled': ('false', '是否为搜索接口启用后备搜索功能（全网搜索）。'),
