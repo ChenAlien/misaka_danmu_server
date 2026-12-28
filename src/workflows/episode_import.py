@@ -9,6 +9,7 @@ from src.utils.diagnostics.task_exceptions import DanmakuLocked
 from src.utils.parsing.filename_parser import format_episode_ranges
 from src.workflows.danmaku_import import save_danmaku_for_episode
 from src.workflows.episode_download import iter_episode_comments
+from src.workflows.match.multi_source_extra import schedule_library_multi_source_enrichment
 
 logger = logging.getLogger(__name__)
 
@@ -99,4 +100,13 @@ async def import_episodes_iteratively(
         del result
     if counts is not None:
         counts.episode_range = format_episode_ranges(successful, separator=",")
+    if successful and config_service is not None:
+        try:
+            await schedule_library_multi_source_enrichment(
+                anime_id=anime_id,
+                episode_indices=successful,
+                config_service=config_service,
+            )
+        except Exception as exc:
+            logger.warning("调度媒体库多源补充导入失败: %s", exc)
     return total_added, successful, skipped, failed_count, failures
