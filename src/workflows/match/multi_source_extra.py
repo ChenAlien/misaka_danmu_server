@@ -211,8 +211,18 @@ async def _run_library_multi_source_enrichment(
     except Exception as exc:
         raise TaskFailed(f"多源补充搜索失败: {exc}") from exc
 
-    extras: list[Any] = []
-    seen_providers = set(existing_providers)
+    # 已关联到当前作品的源也必须参与补充：例如第1集来自某源、手动导入第2集
+    # 时，该源的第2集通常还不存在，需要直接按已有 media_id 补下载。
+    targets: list[dict[str, str]] = []
+    seen_providers: set[str] = set()
+    for source in sources:
+        provider = str(getattr(source, "providerName", "") or "")
+        media_id = str(getattr(source, "mediaId", "") or "")
+        if not provider or not media_id or provider in seen_providers:
+            continue
+        targets.append({"provider": provider, "media_id": media_id, "title": anime.title})
+        seen_providers.add(provider)
+
     for candidate in results or []:
         provider = str(getattr(candidate, "provider", "") or "")
         media_id = str(getattr(candidate, "mediaId", "") or "")
@@ -226,19 +236,49 @@ async def _run_library_multi_source_enrichment(
         candidate_season = getattr(candidate, "season", None)
         if not is_movie and candidate_season not in (None, anime.season):
             continue
-        extras.append(candidate)
+        targets.append({
+            "provider": provider,
+            "media_id": media_id,
+            "title": str(getattr(candidate, "title", "") or ""),
+        })
         seen_providers.add(provider)
-        if len(extras) >= max_sources:
+        if len(targets) >= max_sources:
             break
 
-    if not extras:
-        raise TaskSuccess("没有其他匹配源，跳过多源补充导入", result={"skipped": True})
+    # 只保留至少还缺本次目标集之一的源，避免无意义任务/进度日志。
+    actionable_targets: list[dict[str, str]] = []
+    for target in targets[:max_sources]:
+        provider = target["provider"]
+        media_id = target["media_id"]
+        try:
+            async with db.transaction():
+                source = await db.source.get_by_provider_and_media(anime_id, provider, media_id)
+                if source is None:
+                    actionable_targets.append(target)
+                    continue
+                missing = False
+                for episode_index in episode_indices:
+                    episode = await db.episode.get_by_source_and_index(source.id, episode_index)
+                    if episode is None or not (
+                        episode.danmakuLocked
+                        or (episode.commentCount and episode.danmakuFilePath)
+                    ):
+                        missing = True
+                        break
+            if missing:
+                actionable_targets.append(target)
+        except Exception as exc:
+            logger.warning("检查补充源 %s:%s 分集状态失败: %s", provider, media_id, exc)
+            actionable_targets.append(target)
+
+    if not actionable_targets:
+        raise TaskSuccess("所有匹配源均已有目标分集，跳过多源补充导入", result={"skipped": True})
 
     summary: list[dict[str, Any]] = []
-    for position, candidate in enumerate(extras, 1):
-        provider = str(getattr(candidate, "provider", "") or "")
-        media_id = str(getattr(candidate, "mediaId", "") or "")
-        title = str(getattr(candidate, "title", "") or "")
+    for position, target in enumerate(actionable_targets, 1):
+        provider = target["provider"]
+        media_id = target["media_id"]
+        title = target["title"]
         logger.info(
             "媒体库导入自动补充源: %s 第%s集 -> [%s:%s] %s",
             anime.title, ",".join(str(i) for i in episode_indices), provider, media_id, title,
@@ -260,11 +300,11 @@ async def _run_library_multi_source_enrichment(
         except Exception as exc:
             logger.warning("补充源 %s:%s 导入失败: %s", provider, media_id, exc)
             summary.append({"provider": provider, "mediaId": media_id, "error": str(exc)})
-        await progress_callback(5 + int(90 * position / max(len(extras), 1)), f"完成补充源 {provider}")
+        await progress_callback(5 + int(90 * position / max(len(actionable_targets), 1)), f"完成补充源 {provider}")
 
     await progress_callback(100, "多源补充导入完成")
     raise TaskSuccess(
-        f"多源补充导入完成: {anime.title}，处理 {len(extras)} 个补充源",
+        f"多源补充导入完成: {anime.title}，处理 {len(actionable_targets)} 个补充源",
         result={"anime_id": anime_id, "episodes": episode_indices, "sources": summary},
     )
 
