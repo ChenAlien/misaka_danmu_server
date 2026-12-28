@@ -152,6 +152,7 @@ async def _collect_multi_source_extra_candidates(
     primary_source_episode_number: Optional[int],
     episode_group_context: Optional[dict[str, Any]],
     scraper_manager: Any,
+    extra_candidate_pool: Optional[list[Any]] = None,
 ) -> list[dict[str, Any]]:
     """收集匹配后备可一并导入的其他源候选，供下载成功后补充导入同一作品。
 
@@ -172,10 +173,22 @@ async def _collect_multi_source_extra_candidates(
     seen_providers = {best_match.provider}
     extras: list[dict[str, Any]] = []
     base_source_episode = primary_source_episode_number
-    for candidate in sorted_results:
+    # 先使用通过类型过滤的排序结果，再补充类型为 None 但别名匹配通过的候选源
+    # （例如 gamer / girigirilove 的某些条目 type=None，会被 after-mapping 过滤掉）。
+    candidate_pool = list(sorted_results)
+    if extra_candidate_pool:
+        seen_candidates = {(getattr(item, "provider", None), getattr(item, "mediaId", None))
+                           for item in candidate_pool}
+        for item in extra_candidate_pool:
+            key = (getattr(item, "provider", None), getattr(item, "mediaId", None))
+            if key not in seen_candidates:
+                seen_candidates.add(key)
+                candidate_pool.append(item)
+
+    for candidate in candidate_pool:
         if candidate is best_match or candidate.provider in seen_providers:
             continue
-        if not online_type_matches(candidate.type, is_movie):
+        if candidate.type is not None and not online_type_matches(candidate.type, is_movie):
             continue
         if scraper_manager.get_scraper(candidate.provider) is None:
             continue
@@ -746,6 +759,7 @@ async def get_match_for_item(
                             except Exception as eq_err:
                                 logger.debug(f"等价上下文(库内)查询失败: {eq_err}")
                 episode_group_context = episode_group_context or pre_fetched_equiv
+                extra_candidate_pool = list(all_results)
                 if episodic_intent:
                     all_results = filter_online_series_candidates(
                         all_results, season=season, episode=episode_number, equivalence=episode_group_context,
@@ -1127,6 +1141,7 @@ async def get_match_for_item(
                     primary_source_episode_number=source_episode_number,
                     episode_group_context=episode_group_context,
                     scraper_manager=scraper_manager,
+                    extra_candidate_pool=extra_candidate_pool,
                 )
                 if multi_source_extras:
                     logger.info(
