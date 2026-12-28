@@ -23,15 +23,17 @@ on:
   push:
     branches:
       - "test"       # test 分支：仅构建 AMD64 用于测试
+      - "feat/multi-source-auto-import"  # 个人特性分支：构建 AMD64 并推送 test 标签
     tags:
       - "v*.*.*"     # 版本标签：构建双架构正式版
+  workflow_dispatch:
 
 # -----------------------------------------------------------------------------
 # 全局环境变量
 # -----------------------------------------------------------------------------
 env:
   # Docker Hub 镜像地址
-  DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/misaka_danmu_server
+  DOCKERHUB_IMAGE: alienchen/misaka_danmu_server
   # GitHub Container Registry 镜像地址
   GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/misaka_danmu_server
 
@@ -68,8 +70,8 @@ jobs:
             TAG=${GITHUB_REF#refs/tags/}
             echo "image_tag=${TAG}" >> $GITHUB_OUTPUT
             EXTRA_TAGS="latest"
-          elif [[ $GITHUB_REF == refs/heads/test ]]; then
-            # test 分支触发：仅构建 AMD64，使用 test 标签的 .so 文件
+          elif [[ $GITHUB_REF == refs/heads/test || $GITHUB_REF == refs/heads/feat/multi-source-auto-import ]]; then
+            # test / 个人特性分支触发：仅构建 AMD64，使用 test 标签和 test 分支的 .so 文件
             echo "image_tag=test" >> $GITHUB_OUTPUT
             SO_TAG="test"
             BUILD_ARM="false"
@@ -105,7 +107,7 @@ jobs:
       - name: 登录 Docker Hub
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: alienchen
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # 步骤 4: 登录 GitHub Container Registry
@@ -160,7 +162,7 @@ jobs:
       - name: 登录 Docker Hub
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: alienchen
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # 步骤 4: 登录 GitHub Container Registry
@@ -208,7 +210,7 @@ jobs:
       - name: 登录 Docker Hub
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: alienchen
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # 步骤 2: 登录 GitHub Container Registry
