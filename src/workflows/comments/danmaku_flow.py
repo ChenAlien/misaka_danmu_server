@@ -44,6 +44,7 @@ from src.utils.misc.play_history import updated_play_history
 
 # 导入后备流程
 from src.workflows.match.fallback_flow import handle_match_fallback_comments, pending_download_response
+from src.workflows.match.multi_source_extra import schedule_extra_sources_for_episode
 from src.workflows.search.fallback_flow import handle_search_fallback_comments
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,8 @@ async def get_comments_for_dandan(
         )
         if not result:
             result = await handle_search_fallback_comments(episodeId, token, None, async_mode, chConvert=chConvert)
+        if result and result.count > 0:
+            await schedule_extra_sources_for_episode(episodeId, task_manager, config_service)
         return await timing.apply_response(result or DandanCommentsResponse(count=0, comments=[]), episodeId)
     finally:
         await release_coalesce(episodeId)

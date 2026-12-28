@@ -38,6 +38,7 @@ from src.services.service_container import (
 )
 from src.services.config_service import get_config_service
 from src.workflows.match.helpers import library_match_response, parse_filename_for_match
+from src.workflows.match.multi_source_extra import register_multi_source_extra
 from src.workflows.match.online_selection import (
     filter_online_series_candidates, mapped_source_episode, online_type_matches, score_online_candidates,
 )
@@ -465,6 +466,18 @@ async def get_match_for_item(
                     "timestamp": time.time()
                 }
                 await set_db_cache(None, FALLBACK_SEARCH_CACHE_PREFIX, episode_mapping_key, episode_mapping_data, FALLBACK_SEARCH_CACHE_TTL)
+                await register_multi_source_extra(
+                    real_anime_id=cached_real_anime_id,
+                    episode_number=episode_number,
+                    primary_source_episode_number=episode_number + cached_source_episode_offset,
+                    final_title=cached_title,
+                    display_title=season_cache.get("original_title", cached_title),
+                    final_season=cached_season,
+                    media_type=season_cache.get("media_type") or "tv_series",
+                    image_url=season_cache.get("imageUrl"),
+                    year=season_cache.get("year"),
+                    extra_sources=season_cache.get("extra_sources", []),
+                )
 
                 match_result = DandanMatchInfo(
                     episodeId=real_episode_id,
@@ -1213,6 +1226,18 @@ async def get_match_for_item(
                     "timestamp": time.time()
                 }
                 await set_db_cache(session_inner, FALLBACK_SEARCH_CACHE_PREFIX, episode_mapping_key, episode_mapping_data, FALLBACK_SEARCH_CACHE_TTL)
+                await register_multi_source_extra(
+                    real_anime_id=real_anime_id,
+                    episode_number=final_episode_number,
+                    primary_source_episode_number=1 if is_movie else source_episode_number,
+                    final_title=final_title,
+                    display_title=best_match.title,
+                    final_season=final_season,
+                    media_type=best_match.type,
+                    image_url=best_match.imageUrl,
+                    year=best_match.year,
+                    extra_sources=multi_source_extras,
+                )
 
                 logger.info(f"匹配后备完成: virtual_anime_id={virtual_anime_id}, real_anime_id={real_anime_id}, episodeId={real_episode_id}")
 
