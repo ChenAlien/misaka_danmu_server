@@ -13,6 +13,8 @@ import logging
 from typing import Any, Optional
 from weakref import WeakValueDictionary
 
+from rapidfuzz import fuzz
+
 from src.rate_limiter import RateLimitExceededError
 from src.schemas.import_schemas import DanmakuEpisodeCreate
 from src.schemas.media_types import is_movie_type
@@ -223,6 +225,19 @@ async def _run_library_multi_source_enrichment(
         targets.append({"provider": provider, "media_id": media_id, "title": anime.title})
         seen_providers.add(provider)
 
+    # 每个 provider 可能返回主篇、总集篇、特别篇、续季等多个候选；
+    # 结合标题相似度与年份选择最可能是同一部作品的条目，避免误选成特别篇/剧场版。
+    def _normalize_title(value: str) -> str:
+        return "".join(ch.lower() for ch in str(value or "") if ch.isalnum())
+
+    anime_title_norm = _normalize_title(anime.title)
+    anime_year_raw = getattr(anime, "year", None)
+    try:
+        anime_year = int(anime_year_raw) if anime_year_raw is not None else None
+    except (TypeError, ValueError):
+        anime_year = None
+
+    best_by_provider: dict[str, tuple[float, Any]] = {}
     for candidate in results or []:
         provider = str(getattr(candidate, "provider", "") or "")
         media_id = str(getattr(candidate, "mediaId", "") or "")
@@ -236,18 +251,44 @@ async def _run_library_multi_source_enrichment(
         candidate_season = getattr(candidate, "season", None)
         if not is_movie and candidate_season not in (None, anime.season):
             continue
+        candidate_title_norm = _normalize_title(getattr(candidate, "title", ""))
+        title_score = float(fuzz.ratio(anime_title_norm, candidate_title_norm)) if anime_title_norm and candidate_title_norm else 0.0
+        year_score = 0.0
+        candidate_year_raw = getattr(candidate, "year", None)
+        try:
+            candidate_year = int(candidate_year_raw) if candidate_year_raw is not None else None
+        except (TypeError, ValueError):
+            candidate_year = None
+        if anime_year is not None and candidate_year is not None:
+            diff = abs(anime_year - candidate_year)
+            year_score = 30.0 if diff == 0 else (-20.0 if diff == 1 else -40.0)
+        score = title_score + year_score
+        current = best_by_provider.get(provider)
+        if current is None or score > current[0]:
+            best_by_provider[provider] = (score, candidate)
+
+    new_source_count = 0
+    for provider, (score, candidate) in best_by_provider.items():
+        if provider in seen_providers:
+            continue
+        if new_source_count >= max_sources:
+            break
+        media_id = str(getattr(candidate, "mediaId", "") or "")
+        logger.info(
+            "媒体库导入补充候选: %s -> [%s:%s] %s (score=%.1f)",
+            anime.title, provider, media_id, getattr(candidate, "title", ""), score,
+        )
         targets.append({
             "provider": provider,
             "media_id": media_id,
             "title": str(getattr(candidate, "title", "") or ""),
         })
         seen_providers.add(provider)
-        if len(targets) >= max_sources:
-            break
+        new_source_count += 1
 
     # 只保留至少还缺本次目标集之一的源，避免无意义任务/进度日志。
     actionable_targets: list[dict[str, str]] = []
-    for target in targets[:max_sources]:
+    for target in targets:
         provider = target["provider"]
         media_id = target["media_id"]
         try:
